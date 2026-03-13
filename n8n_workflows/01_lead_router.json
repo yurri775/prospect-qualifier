@@ -1,0 +1,151 @@
+{
+  "name": "01 - Lead Router (Point d'entrée)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lead-intake",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "id": "a1b2c3d4-0001-0001-0001-000000000001",
+      "name": "Webhook - Lead Intake",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 300],
+      "webhookId": "lead-intake-prod"
+    },
+    {
+      "parameters": {
+        "jsCode": "const channel = $input.first().json;\n\nlet lead = {\n  channel: 'unknown',\n  firstName: '',\n  lastName: '',\n  email: '',\n  phone: '',\n  company: '',\n  jobTitle: '',\n  message: '',\n  rawData: channel,\n  receivedAt: new Date().toISOString()\n};\n\n// ── Typeform / Tally (formulaire web) ──────────────────────────────\nif (channel.form_response) {\n  lead.channel = 'web';\n  const answers = channel.form_response.answers || [];\n  lead.firstName = answers.find(a => a.field?.ref === 'first_name')?.text\n    || answers.find(a => a.field?.id === 'firstname')?.text || '';\n  lead.lastName  = answers.find(a => a.field?.ref === 'last_name')?.text || '';\n  lead.email     = answers.find(a => a.type === 'email')?.email || '';\n  lead.company   = answers.find(a => a.field?.ref === 'company')?.text || '';\n  lead.jobTitle  = answers.find(a => a.field?.ref === 'job_title')?.text || '';\n  lead.message   = answers.find(a => a.field?.ref === 'message')?.text\n    || answers.find(a => a.field?.ref === 'how_can_we_help')?.text || '';\n}\n\n// ── Formulaire HTML simple (POST JSON direct) ─────────────────────\nelse if (channel.email && (channel.firstname || channel.first_name || channel.name)) {\n  lead.channel    = 'web';\n  lead.email      = channel.email || '';\n  lead.firstName  = channel.firstname || channel.first_name || channel.name?.split(' ')[0] || '';\n  lead.lastName   = channel.lastname  || channel.last_name  || channel.name?.split(' ')[1] || '';\n  lead.company    = channel.company   || channel.entreprise || '';\n  lead.jobTitle   = channel.jobtitle  || channel.job_title  || channel.poste || '';\n  lead.message    = channel.message   || channel.description || channel.comment || '';\n}\n\n// ── Email entrant (Gmail / Outlook via N8N) ──────────────────────\nelse if (channel.from && channel.subject) {\n  lead.channel   = 'email';\n  lead.email     = channel.from.match(/<(.+)>/)?.[1] || channel.from;\n  const namePart = channel.from.match(/^(.+?)\\s*</)?.[1]?.trim() || '';\n  lead.firstName = namePart.split(' ')[0] || '';\n  lead.lastName  = namePart.split(' ').slice(1).join(' ') || '';\n  lead.message   = `Sujet: ${channel.subject}\\n\\n${channel.text || channel.snippet || ''}`;\n}\n\n// ── WhatsApp via Twilio ──────────────────────────────────────────\nelse if (channel.From && channel.Body) {\n  lead.channel = 'whatsapp';\n  lead.phone   = channel.From.replace('whatsapp:', '');\n  lead.message = channel.Body;\n  lead.email   = `whatsapp_${lead.phone.replace('+', '')}@noemail.local`;\n}\n\n// ── HubSpot CRM trigger ──────────────────────────────────────────\nelse if (channel.properties) {\n  const p = channel.properties;\n  lead.channel   = 'crm';\n  lead.email     = p.email?.value     || p.email     || '';\n  lead.firstName = p.firstname?.value || p.firstname || '';\n  lead.lastName  = p.lastname?.value  || p.lastname  || '';\n  lead.company   = p.company?.value   || p.company   || '';\n  lead.jobTitle  = p.jobtitle?.value  || p.jobtitle  || '';\n  lead.message   = p.message?.value   || p.description?.value || '';\n}\n\n// Validation minimale\nif (!lead.email) {\n  throw new Error(`Lead reçu sans email valide. Canal détecté: ${lead.channel}. Données: ${JSON.stringify(channel).slice(0,200)}`);\n}\n\n// Normalisation email\nlead.email = lead.email.toLowerCase().trim();\n\nreturn { json: lead };"
+      },
+      "id": "a1b2c3d4-0001-0002-0001-000000000001",
+      "name": "Lead Normalizer",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://qdrant:6333/collections/icp_profiles/points/search",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "api-key",
+              "value": "={{ $env.QDRANT_API_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={\n  \"vector\": {{ $('Embed Message').item.json.embedding }},\n  \"limit\": 3,\n  \"with_payload\": true\n}",
+        "options": {}
+      },
+      "id": "a1b2c3d4-0001-0003-0001-000000000001",
+      "name": "RAG - Recherche ICP",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [900, 200]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://qdrant:6333/collections/product_knowledge/points/search",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "api-key",
+              "value": "={{ $env.QDRANT_API_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={\n  \"vector\": {{ $('Embed Message').item.json.embedding }},\n  \"limit\": 2,\n  \"with_payload\": true\n}",
+        "options": {}
+      },
+      "id": "a1b2c3d4-0001-0004-0001-000000000001",
+      "name": "RAG - Recherche Produit",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [900, 400]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://embed-service:8000/embed",
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={\n  \"text\": \"{{ $('Lead Normalizer').item.json.message }} {{ $('Lead Normalizer').item.json.company }} {{ $('Lead Normalizer').item.json.jobTitle }}\"\n}",
+        "options": {}
+      },
+      "id": "a1b2c3d4-0001-0005-0001-000000000001",
+      "name": "Embed Message",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [680, 300],
+      "notes": "Service d'embedding local (sentence-transformers) — gratuit"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={ \"status\": \"received\", \"leadId\": \"{{ $('Lead Normalizer').item.json.email }}\" }"
+      },
+      "id": "a1b2c3d4-0001-0006-0001-000000000001",
+      "name": "Réponse 200 OK",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [1120, 300]
+    }
+  ],
+  "connections": {
+    "Webhook - Lead Intake": {
+      "main": [
+        [{ "node": "Lead Normalizer", "type": "main", "index": 0 }]
+      ]
+    },
+    "Lead Normalizer": {
+      "main": [
+        [{ "node": "Embed Message", "type": "main", "index": 0 }]
+      ]
+    },
+    "Embed Message": {
+      "main": [
+        [
+          { "node": "RAG - Recherche ICP", "type": "main", "index": 0 },
+          { "node": "RAG - Recherche Produit", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "RAG - Recherche ICP": {
+      "main": [
+        [{ "node": "Réponse 200 OK", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": ""
+  },
+  "tags": [{ "name": "BANT-Agent" }],
+  "meta": {
+    "templateCredsSetupCompleted": true
+  }
+}

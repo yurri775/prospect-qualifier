@@ -1,0 +1,228 @@
+{
+  "name": "04 - Routing & Alertes",
+  "nodes": [
+    {
+      "parameters": {
+        "rules": {
+          "rules": [
+            {
+              "conditions": {
+                "options": { "caseSensitive": false, "leftValue": "", "typeValidation": "strict" },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.bant.qualification }}",
+                    "rightValue": "hot",
+                    "operator": { "type": "string", "operation": "equals" }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "HOT"
+            },
+            {
+              "conditions": {
+                "options": { "caseSensitive": false, "leftValue": "", "typeValidation": "strict" },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.bant.qualification }}",
+                    "rightValue": "warm",
+                    "operator": { "type": "string", "operation": "equals" }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "WARM"
+            },
+            {
+              "conditions": {
+                "options": { "caseSensitive": false, "leftValue": "", "typeValidation": "strict" },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.bant.qualification }}",
+                    "rightValue": "cold",
+                    "operator": { "type": "string", "operation": "equals" }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "COLD"
+            },
+            {
+              "conditions": {
+                "options": { "caseSensitive": false, "leftValue": "", "typeValidation": "strict" },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.bant.qualification }}",
+                    "rightValue": "disqualified",
+                    "operator": { "type": "string", "operation": "equals" }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "DISQUALIFIED"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "d4e5f6a7-0004-0001-0004-000000000004",
+      "name": "Route par Score BANT",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SLACK_WEBHOOK_HOT }}",
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={\n  \"text\": \"🔥 PROSPECT CHAUD — Score BANT: {{ $json.bant.total_score }}/100\",\n  \"blocks\": [\n    {\n      \"type\": \"header\",\n      \"text\": {\n        \"type\": \"plain_text\",\n        \"text\": \"🔥 Lead HOT — Action requise dans les 2h !\"\n      }\n    },\n    {\n      \"type\": \"section\",\n      \"text\": {\n        \"type\": \"mrkdwn\",\n        \"text\": \"*{{ $json.lead.firstName }} {{ $json.lead.lastName }}* @ *{{ $json.lead.company || 'Entreprise inconnue' }}*\\nPoste : {{ $json.lead.jobTitle || 'N/A' }} | Canal : {{ $json.lead.channel }}\\n\\n_{{ $json.bant.summary }}_\"\n      }\n    },\n    {\n      \"type\": \"section\",\n      \"fields\": [\n        {\n          \"type\": \"mrkdwn\",\n          \"text\": \"*💰 Budget* {{ $json.bant.budget.score }}/25\\n{{ $json.bant.budget.reasoning }}\"\n        },\n        {\n          \"type\": \"mrkdwn\",\n          \"text\": \"*👤 Authority* {{ $json.bant.authority.score }}/25\\n{{ $json.bant.authority.reasoning }}\"\n        },\n        {\n          \"type\": \"mrkdwn\",\n          \"text\": \"*🎯 Need* {{ $json.bant.need.score }}/25\\n{{ $json.bant.need.reasoning }}\"\n        },\n        {\n          \"type\": \"mrkdwn\",\n          \"text\": \"*⏱️ Timeline* {{ $json.bant.timeline.score }}/25\\n{{ $json.bant.timeline.reasoning }}\"\n        }\n      ]\n    },\n    {\n      \"type\": \"section\",\n      \"text\": {\n        \"type\": \"mrkdwn\",\n        \"text\": \"*📋 Action recommandée :* {{ $json.bant.next_action }}\"\n      }\n    },\n    {\n      \"type\": \"divider\"\n    },\n    {\n      \"type\": \"context\",\n      \"elements\": [\n        {\n          \"type\": \"mrkdwn\",\n          \"text\": \"📧 {{ $json.lead.email }} | Score total : *{{ $json.bant.total_score }}/100*\"\n        }\n      ]\n    }\n  ]\n}",
+        "options": {}
+      },
+      "id": "d4e5f6a7-0004-0002-0004-000000000004",
+      "name": "Slack - Alerte HOT",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [500, 100],
+      "notes": "Envoie une alerte Slack au channel #ventes-hot"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/v3/objects/tasks",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.HUBSPOT_API_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={\n  \"properties\": {\n    \"hs_task_subject\": \"🔥 [URGENT] Appeler {{ $json.lead.firstName }} @ {{ $json.lead.company }} — BANT {{ $json.bant.total_score }}/100\",\n    \"hs_task_body\": \"Lead HOT qualifié automatiquement.\\n\\nScore: {{ $json.bant.total_score }}/100\\nAction: {{ $json.bant.next_action }}\\n\\nRésumé: {{ $json.bant.summary }}\",\n    \"hs_task_status\": \"NOT_STARTED\",\n    \"hs_task_priority\": \"HIGH\",\n    \"hs_task_type\": \"CALL\",\n    \"hs_timestamp\": \"{{ new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString() }}\"\n  }\n}",
+        "options": {}
+      },
+      "id": "d4e5f6a7-0004-0003-0004-000000000004",
+      "name": "HubSpot - Tâche Urgente",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [500, 220],
+      "notes": "Crée une tâche HubSpot urgente pour le commercial"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/v3/objects/deals",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.HUBSPOT_API_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={\n  \"properties\": {\n    \"dealname\": \"{{ $json.lead.company || $json.lead.firstName }} — BANT {{ $json.bant.total_score }}/100\",\n    \"dealstage\": \"appointmentscheduled\",\n    \"pipeline\": \"default\",\n    \"closedate\": \"{{ new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString() }}\",\n    \"description\": \"Lead HOT qualifié automatiquement par agent BANT.\\n{{ $json.bant.summary }}\"\n  }\n}",
+        "options": {}
+      },
+      "id": "d4e5f6a7-0004-0004-0004-000000000004",
+      "name": "HubSpot - Crée Deal HOT",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [500, 340],
+      "notes": "Crée un deal en pipeline Discovery Call"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/automation/v4/enrollments",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.HUBSPOT_API_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={\n  \"enrollmentCriteria\": {\n    \"listMembershipType\": \"STATIC\"\n  },\n  \"contactId\": \"{{ $json.contactId }}\",\n  \"sequenceId\": \"REMPLACE_PAR_TON_ID_SEQUENCE_WARM\"\n}",
+        "options": {}
+      },
+      "id": "d4e5f6a7-0004-0005-0004-000000000004",
+      "name": "HubSpot - Séquence WARM",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [500, 500],
+      "notes": "Enrôle dans la séquence nurturing WARM (5 emails, 3 semaines)"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Log le lead COLD pour nurturing long terme\nconst { bant, lead } = $json;\n\nconsole.log(`[COLD] ${lead.email} — Score: ${bant.total_score}/100`);\nconsole.log(`Raison: ${bant.summary}`);\n\n// Ici tu peux ajouter : enrôlement séquence longue HubSpot,\n// ajout à une liste statique, tag dans ton CRM, etc.\n\nreturn {\n  json: {\n    action: 'cold_nurturing',\n    email: lead.email,\n    score: bant.total_score,\n    summary: bant.summary\n  }\n};"
+      },
+      "id": "d4e5f6a7-0004-0006-0004-000000000004",
+      "name": "Log COLD - Nurturing Long",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [500, 650],
+      "notes": "Séquence nurturing 60-90 jours — personnalise selon ton outil email"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Archive le lead disqualifié et log la raison\nconst { bant, lead } = $json;\n\nconsole.log(`[DISQUALIFIED] ${lead.email}`);\nconsole.log(`Score: ${bant.total_score}/100`);\nconsole.log(`Raison: ${bant.summary}`);\n\n// Actions possibles :\n// - Ajouter le tag 'disqualified' dans HubSpot (déjà fait dans le workflow 03)\n// - Envoyer un email de remerciement neutre\n// - Logger dans une feuille Google Sheets pour audit\n\nreturn {\n  json: {\n    action: 'disqualified',\n    email: lead.email,\n    score: bant.total_score,\n    reason: bant.summary,\n    missing_info: bant.missing_info\n  }\n};"
+      },
+      "id": "d4e5f6a7-0004-0007-0004-000000000004",
+      "name": "Log DISQUALIFIED - Archive",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [500, 800],
+      "notes": "Archive le lead disqualifié — pas de ressources commerciales"
+    }
+  ],
+  "connections": {
+    "Route par Score BANT": {
+      "main": [
+        [
+          { "node": "Slack - Alerte HOT",       "type": "main", "index": 0 },
+          { "node": "HubSpot - Tâche Urgente",  "type": "main", "index": 0 },
+          { "node": "HubSpot - Crée Deal HOT",  "type": "main", "index": 0 }
+        ],
+        [{ "node": "HubSpot - Séquence WARM",   "type": "main", "index": 0 }],
+        [{ "node": "Log COLD - Nurturing Long",  "type": "main", "index": 0 }],
+        [{ "node": "Log DISQUALIFIED - Archive", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true
+  },
+  "tags": [{ "name": "BANT-Agent" }]
+}

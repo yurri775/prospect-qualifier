@@ -1,0 +1,210 @@
+{
+  "name": "03 - HubSpot Sync",
+  "nodes": [
+    {
+      "parameters": {
+        "jsCode": "// Prépare les données à envoyer dans HubSpot\nconst { bant, lead, scoredAt } = $input.first().json;\n\n// Détermine le statut HubSpot selon la qualification\nconst leadStatusMap = {\n  hot:          'IN_PROGRESS',\n  warm:         'OPEN',\n  cold:         'CONNECTED',\n  disqualified: 'UNQUALIFIED'\n};\n\n// Résumé BANT détaillé pour la note HubSpot\nconst bantDetail = [\n  `Score BANT: ${bant.total_score}/100 — ${bant.qualification.toUpperCase()}`,\n  ``,\n  `Budget    (${bant.budget.score}/25): ${bant.budget.reasoning}`,\n  `Authority (${bant.authority.score}/25): ${bant.authority.reasoning}`,\n  `Need      (${bant.need.score}/25): ${bant.need.reasoning}`,\n  `Timeline  (${bant.timeline.score}/25): ${bant.timeline.reasoning}`,\n  ``,\n  `Résumé: ${bant.summary}`,\n  `Action recommandée: ${bant.next_action}`,\n  `Infos manquantes: ${bant.missing_info?.join(', ') || 'Aucune'}`,\n  ``,\n  `Qualifié le: ${scoredAt}`,\n  `Canal: ${lead.channel}`\n].join('\\n');\n\nreturn {\n  json: {\n    lead,\n    bant,\n    hubspot: {\n      contact_properties: {\n        email:                lead.email,\n        firstname:            lead.firstName || '',\n        lastname:             lead.lastName  || '',\n        company:              lead.company   || '',\n        jobtitle:             lead.jobTitle  || '',\n        phone:                lead.phone     || '',\n        // Propriétés BANT custom\n        bant_budget_score:    String(bant.budget.score),\n        bant_authority_score: String(bant.authority.score),\n        bant_need_score:      String(bant.need.score),\n        bant_timeline_score:  String(bant.timeline.score),\n        bant_total_score:     String(bant.total_score),\n        bant_qualification:   bant.qualification,\n        bant_summary:         bant.summary,\n        bant_qualified_at:    scoredAt.split('T')[0],\n        lead_source_channel:  lead.channel,\n        hs_lead_status:       leadStatusMap[bant.qualification] || 'OPEN'\n      },\n      bantDetail\n    }\n  }\n};"
+      },
+      "id": "c3d4e5f6-0003-0001-0003-000000000003",
+      "name": "Prepare HubSpot Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/v3/objects/contacts/search",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.HUBSPOT_API_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={\n  \"filterGroups\": [\n    {\n      \"filters\": [\n        {\n          \"propertyName\": \"email\",\n          \"operator\": \"EQ\",\n          \"value\": \"{{ $('Prepare HubSpot Data').item.json.lead.email }}\"\n        }\n      ]\n    }\n  ],\n  \"properties\": [\"email\", \"hs_object_id\"],\n  \"limit\": 1\n}",
+        "options": {}
+      },
+      "id": "c3d4e5f6-0003-0002-0003-000000000003",
+      "name": "HubSpot - Cherche Contact",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "exist-check",
+              "leftValue": "={{ $json.total }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "c3d4e5f6-0003-0003-0003-000000000003",
+      "name": "Contact existe ?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "=https://api.hubapi.com/crm/v3/objects/contacts/{{ $('HubSpot - Cherche Contact').item.json.results[0].id }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.HUBSPOT_API_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={\n  \"properties\": {{ JSON.stringify($('Prepare HubSpot Data').item.json.hubspot.contact_properties) }}\n}",
+        "options": {}
+      },
+      "id": "c3d4e5f6-0003-0004-0003-000000000003",
+      "name": "HubSpot - Met à jour Contact",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [900, 200]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/v3/objects/contacts",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.HUBSPOT_API_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={\n  \"properties\": {{ JSON.stringify($('Prepare HubSpot Data').item.json.hubspot.contact_properties) }}\n}",
+        "options": {}
+      },
+      "id": "c3d4e5f6-0003-0005-0003-000000000003",
+      "name": "HubSpot - Crée Contact",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [900, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Récupère l'ID du contact créé ou mis à jour\nconst data = $('Prepare HubSpot Data').item.json;\nconst searchResult = $('HubSpot - Cherche Contact').item.json;\n\nlet contactId;\nif (searchResult.total > 0) {\n  contactId = searchResult.results[0].id;\n} else {\n  // Contact vient d'être créé — récupère depuis la réponse\n  const created = $input.first().json;\n  contactId = created.id;\n}\n\nreturn {\n  json: {\n    contactId,\n    bant: data.bant,\n    lead: data.lead,\n    hubspot: data.hubspot\n  }\n};"
+      },
+      "id": "c3d4e5f6-0003-0006-0003-000000000003",
+      "name": "Récupère Contact ID",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1120, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.hubapi.com/crm/v3/objects/contacts/{{ $json.contactId }}/notes",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.HUBSPOT_API_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={\n  \"properties\": {\n    \"hs_note_body\": {{ JSON.stringify($json.hubspot.bantDetail) }},\n    \"hs_timestamp\": \"{{ new Date().toISOString() }}\"\n  }\n}",
+        "options": {}
+      },
+      "id": "c3d4e5f6-0003-0007-0003-000000000003",
+      "name": "HubSpot - Ajoute Note BANT",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1340, 300],
+      "notes": "Ajoute la note BANT détaillée sur la fiche contact"
+    }
+  ],
+  "connections": {
+    "Prepare HubSpot Data": {
+      "main": [
+        [{ "node": "HubSpot - Cherche Contact", "type": "main", "index": 0 }]
+      ]
+    },
+    "HubSpot - Cherche Contact": {
+      "main": [
+        [{ "node": "Contact existe ?", "type": "main", "index": 0 }]
+      ]
+    },
+    "Contact existe ?": {
+      "main": [
+        [{ "node": "HubSpot - Met à jour Contact", "type": "main", "index": 0 }],
+        [{ "node": "HubSpot - Crée Contact", "type": "main", "index": 0 }]
+      ]
+    },
+    "HubSpot - Met à jour Contact": {
+      "main": [
+        [{ "node": "Récupère Contact ID", "type": "main", "index": 0 }]
+      ]
+    },
+    "HubSpot - Crée Contact": {
+      "main": [
+        [{ "node": "Récupère Contact ID", "type": "main", "index": 0 }]
+      ]
+    },
+    "Récupère Contact ID": {
+      "main": [
+        [{ "node": "HubSpot - Ajoute Note BANT", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true
+  },
+  "tags": [{ "name": "BANT-Agent" }]
+}

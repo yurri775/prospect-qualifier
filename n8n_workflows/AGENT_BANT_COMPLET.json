@@ -1,0 +1,357 @@
+{
+  "name": "Agent BANT Complet",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lead-intake",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "node-001",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 400],
+      "webhookId": "lead-intake"
+    },
+    {
+      "parameters": {
+        "jsCode": "const raw = $input.first().json;\n\n// Log complet pour debug\nconsole.log('=== TALLY DATA ===');\nconsole.log(JSON.stringify(raw, null, 2));\n\n// Cherche email partout dans l'objet (récursif)\nfunction findEmail(obj) {\n  if (!obj || typeof obj !== 'object') return '';\n  for (const [k, v] of Object.entries(obj)) {\n    if (typeof v === 'string' && v.includes('@') && v.includes('.')) return v;\n    if (typeof v === 'object') {\n      const found = findEmail(v);\n      if (found) return found;\n    }\n    if (Array.isArray(v)) {\n      for (const item of v) {\n        const found = findEmail(item);\n        if (found) return found;\n      }\n    }\n  }\n  return '';\n}\n\nfunction findByLabel(fields, keywords) {\n  if (!Array.isArray(fields)) return '';\n  for (const f of fields) {\n    const label = (f.label || f.title || f.key || '').toLowerCase();\n    if (keywords.some(k => label.includes(k))) {\n      return Array.isArray(f.value) ? f.value.join(' ') : String(f.value || '');\n    }\n  }\n  return '';\n}\n\nconst fields = raw.data?.fields || raw.fields || [];\nconst d      = raw.data || raw.body || raw;\n\nconst email = findEmail(raw);\nif (!email) throw new Error('Email introuvable dans: ' + JSON.stringify(raw).slice(0, 400));\n\nreturn { json: {\n  channel:   'web',\n  firstName: findByLabel(fields, ['first','prénom','prenom']) || d.firstname || d.first_name || '',\n  lastName:  findByLabel(fields, ['last','nom','surname'])    || d.lastname  || d.last_name  || '',\n  email:     email.toLowerCase().trim(),\n  phone:     findByLabel(fields, ['phone','tel','mobile'])    || d.phone     || '',\n  company:   findByLabel(fields, ['company','entreprise','société','organization']) || d.company || '',\n  jobTitle:  findByLabel(fields, ['job','poste','titre','role','function'])         || d.jobtitle || '',\n  message:   findByLabel(fields, ['message','question','comment','your','help','request']) || d.message || d.question || ''\n}};"
+      },
+      "id": "node-002",
+      "name": "Normaliser Lead",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 400]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://host.docker.internal:8000/embed",
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify({ text: ($json.message || $json.firstName || 'prospect') + ' ' + ($json.company || '') + ' ' + ($json.jobTitle || '') }) }}",
+        "options": { "timeout": 15000 }
+      },
+      "id": "node-003",
+      "name": "Embed Message",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [680, 400]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://qdrant:6333/collections/icp_profiles/points/search",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "api-key", "value": "changeme" },
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify({ vector: $json.embedding, limit: 2, with_payload: true }) }}",
+        "options": { "timeout": 10000 }
+      },
+      "id": "node-004",
+      "name": "RAG ICP",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [900, 400]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://qdrant:6333/collections/product_knowledge/points/search",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "api-key", "value": "changeme" },
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify({ vector: $('Embed Message').item.json.embedding, limit: 2, with_payload: true }) }}",
+        "options": { "timeout": 10000 }
+      },
+      "id": "node-005",
+      "name": "RAG Produit",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1120, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "const lead  = $('Normaliser Lead').item.json;\nconst icp   = ($('RAG ICP').item.json.result   || []).map(r => r.payload?.content || '').join('\\n---\\n');\nconst prod  = ($('RAG Produit').item.json.result || []).map(r => r.payload?.content || '').join('\\n---\\n');\n\nconst system = `Tu es un expert en qualification B2B. Analyse le prospect selon BANT.\n\nPRODUIT: ${prod || 'Outil de qualification commerciale IA.'}\nICP: ${icp || 'SaaS B2B, 10-200 employes, equipe commerciale.'}\n\nSCORES: Budget 0-25 | Authority 0-25 | Need 0-25 | Timeline 0-25\nDECISION: 70-100=hot | 40-69=warm | 20-39=cold | 0-19=disqualified\nReponds UNIQUEMENT avec un JSON valide.`;\n\nconst user = `Prospect: ${lead.firstName} ${lead.lastName} | ${lead.company} | ${lead.jobTitle}\nMessage: ${lead.message}\n\n{\"budget\":{\"score\":0,\"reasoning\":\"\"},\"authority\":{\"score\":0,\"reasoning\":\"\"},\"need\":{\"score\":0,\"reasoning\":\"\"},\"timeline\":{\"score\":0,\"reasoning\":\"\"},\"total_score\":0,\"qualification\":\"hot\",\"summary\":\"\",\"next_action\":\"\"}`;\n\nreturn { json: { system, user, lead } };"
+      },
+      "id": "node-006",
+      "name": "Build Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1340, 400]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.groq.com/openai/v1/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Authorization", "value": "Bearer YOUR_GROQ_API_KEY" },
+            { "name": "Content-Type",  "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify({ model: 'llama-3.3-70b-versatile', temperature: 0.1, max_tokens: 800, response_format: { type: 'json_object' }, messages: [{ role: 'system', content: $json.system }, { role: 'user', content: $json.user }] }) }}",
+        "options": { "timeout": 30000 }
+      },
+      "id": "node-007",
+      "name": "Groq BANT",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1560, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "const raw  = $input.first().json.choices?.[0]?.message?.content || '';\nconst lead = $('Build Prompt').item.json.lead;\n\nif (!raw) throw new Error('Groq: réponse vide');\n\nlet b = JSON.parse(raw);\nconst c = (v,a,z) => Math.max(a, Math.min(z, parseInt(v)||0));\nb.budget.score    = c(b.budget?.score,    0,25);\nb.authority.score = c(b.authority?.score, 0,25);\nb.need.score      = c(b.need?.score,      0,25);\nb.timeline.score  = c(b.timeline?.score,  0,25);\nb.total_score     = b.budget.score + b.authority.score + b.need.score + b.timeline.score;\nb.qualification   = b.total_score>=70?'hot': b.total_score>=40?'warm': b.total_score>=20?'cold':'disqualified';\n\nconst statusMap = { hot:'IN_PROGRESS', warm:'OPEN', cold:'CONNECTED', disqualified:'UNQUALIFIED' };\n\nreturn { json: {\n  status:        'ok',\n  email:         lead.email,\n  name:          lead.firstName + ' ' + lead.lastName,\n  company:       lead.company,\n  firstName:     lead.firstName,\n  lastName:      lead.lastName,\n  jobTitle:      lead.jobTitle,\n  channel:       lead.channel,\n  qualification: b.qualification,\n  total_score:   b.total_score,\n  scores: { budget: b.budget.score, authority: b.authority.score, need: b.need.score, timeline: b.timeline.score },\n  summary:       b.summary,\n  next_action:   b.next_action,\n  hs_lead_status: statusMap[b.qualification] || 'OPEN',\n  reasoning: { budget: b.budget.reasoning, authority: b.authority.reasoning, need: b.need.reasoning, timeline: b.timeline.reasoning }\n}};"
+      },
+      "id": "node-008",
+      "name": "Parser BANT",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1780, 400]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/v3/objects/contacts/search",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Authorization", "value": "Bearer YOUR_HUBSPOT_API_KEY" },
+            { "name": "Content-Type",  "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify({ filterGroups: [{ filters: [{ propertyName: 'email', operator: 'EQ', value: $json.email }] }], properties: ['email','hs_object_id'], limit: 1 }) }}",
+        "options": { "timeout": 10000 }
+      },
+      "id": "node-009",
+      "name": "HubSpot - Cherche Contact",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2000, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "const search = $input.first().json;\nconst bant   = $('Parser BANT').item.json;\n\nconst props = {\n  email:                bant.email,\n  firstname:            bant.firstName  || '',\n  lastname:             bant.lastName   || '',\n  company:              bant.company    || '',\n  jobtitle:             bant.jobTitle   || '',\n  phone:                bant.phone      || '',\n  mobilephone:          bant.phone      || '',\n  bant_budget_score:    String(bant.scores.budget),\n  bant_authority_score: String(bant.scores.authority),\n  bant_need_score:      String(bant.scores.need),\n  bant_timeline_score:  String(bant.scores.timeline),\n  bant_total_score:     String(bant.total_score),\n  bant_qualification:   bant.qualification,\n  bant_summary:         bant.summary,\n  bant_qualified_at:    new Date().toISOString().split('T')[0],\n  lead_source_channel:  bant.channel || 'web',\n  hs_lead_status:       bant.hs_lead_status\n};\nif (!props.phone) delete props.phone;\nif (!props.mobilephone) delete props.mobilephone;\n\nconst exists    = search.total > 0;\nconst contactId = exists ? search.results[0].id : null;\n\nreturn { json: { props, exists, contactId, bant } };"
+      },
+      "id": "node-010",
+      "name": "Prépare Données HubSpot",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2220, 400]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": false, "typeValidation": "strict" },
+          "conditions": [{ "id": "exists", "leftValue": "={{ $json.exists }}", "rightValue": true, "operator": { "type": "boolean", "operation": "true" } }],
+          "combinator": "and"
+        }
+      },
+      "id": "node-011",
+      "name": "Contact Existe ?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [2440, 400]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "=https://api.hubapi.com/crm/v3/objects/contacts/{{ $('Prépare Données HubSpot').item.json.contactId }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Authorization", "value": "Bearer YOUR_HUBSPOT_API_KEY" },
+            { "name": "Content-Type",  "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify({ properties: $('Prépare Données HubSpot').item.json.props }) }}",
+        "options": { "timeout": 10000 }
+      },
+      "id": "node-012",
+      "name": "HubSpot - Met à jour",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2660, 280]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/v3/objects/contacts",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Authorization", "value": "Bearer YOUR_HUBSPOT_API_KEY" },
+            { "name": "Content-Type",  "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify({ properties: $('Prépare Données HubSpot').item.json.props }) }}",
+        "options": { "timeout": 10000 }
+      },
+      "id": "node-013",
+      "name": "HubSpot - Crée Contact",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2660, 520]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": false, "typeValidation": "strict" },
+          "conditions": [{ "id": "hot", "leftValue": "={{ $('Parser BANT').item.json.total_score }}", "rightValue": 70, "operator": { "type": "number", "operation": "gte" } }],
+          "combinator": "and"
+        }
+      },
+      "id": "node-014",
+      "name": "Score HOT ?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [2880, 400]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "YOUR_SLACK_WEBHOOK_URL",
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify({\n  text: '🔥 LEAD HOT — Score BANT: ' + $('Parser BANT').item.json.total_score + '/100',\n  blocks: [\n    {\n      type: 'header',\n      text: { type: 'plain_text', text: '🔥 Lead HOT — Contacter dans les 2h !' }\n    },\n    {\n      type: 'section',\n      text: {\n        type: 'mrkdwn',\n        text: '*' + $('Parser BANT').item.json.name + '* | ' + $('Parser BANT').item.json.company + '\\n' + $('Parser BANT').item.json.summary\n      }\n    },\n    {\n      type: 'section',\n      fields: [\n        { type: 'mrkdwn', text: '*💰 Budget:* ' + $('Parser BANT').item.json.scores.budget + '/25' },\n        { type: 'mrkdwn', text: '*👤 Authority:* ' + $('Parser BANT').item.json.scores.authority + '/25' },\n        { type: 'mrkdwn', text: '*🎯 Need:* ' + $('Parser BANT').item.json.scores.need + '/25' },\n        { type: 'mrkdwn', text: '*⏱️ Timeline:* ' + $('Parser BANT').item.json.scores.timeline + '/25' }\n      ]\n    },\n    {\n      type: 'section',\n      text: { type: 'mrkdwn', text: '*Action :* ' + $('Parser BANT').item.json.next_action }\n    },\n    {\n      type: 'context',\n      elements: [{ type: 'mrkdwn', text: '📧 ' + $('Parser BANT').item.json.email + ' | Score total : *' + $('Parser BANT').item.json.total_score + '/100*' }]\n    }\n  ]\n}) }}",
+        "options": { "timeout": 10000 }
+      },
+      "id": "node-015",
+      "name": "Slack - Alerte HOT",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [3100, 280]
+    },
+    {
+      "parameters": {
+        "jsCode": "const b = $('Parser BANT').item.json;\nconst prenom = (b.name || '').split(' ')[0] || 'Bonjour';\nconst subject = prenom + ', votre demande a ete recue - nous vous appelons dans 2h';\nconst body = `<html><body style=\"font-family:Arial,sans-serif;max-width:600px;margin:0 auto;padding:20px;color:#333\">\n<h2 style=\"color:#e74c3c\">Bonjour ${prenom},</h2>\n<p>Merci pour votre interet. Votre profil a ete analyse par notre IA et votre demande est <strong>prioritaire</strong>.</p>\n<div style=\"background:#fff3cd;border-left:4px solid #e74c3c;padding:15px;margin:20px 0;border-radius:4px\">\n  <strong>Score de qualification : ${b.total_score}/100</strong><br><br>\n  ${b.summary || ''}\n</div>\n<p><strong>Prochaine etape :</strong> ${b.next_action || 'Un appel de decouverte de 30 minutes'}</p>\n<p>Un membre de notre equipe va vous contacter dans les <strong>2 heures</strong> pour planifier une demonstration personnalisee.</p>\n<div style=\"margin:25px 0;padding:15px;background:#f8f9fa;border-radius:4px\">\n  <strong>Votre score BANT :</strong><br>\n  Budget : ${b.scores.budget}/25 | Autorite : ${b.scores.authority}/25 | Besoin : ${b.scores.need}/25 | Timeline : ${b.scores.timeline}/25\n</div>\n<p style=\"margin-top:30px\">A tres vite,<br><strong>L'equipe commerciale</strong></p>\n</body></html>`;\nreturn { json: { to: b.email, subject, body } };"
+      },
+      "id": "node-016a",
+      "name": "Prépare Email HOT",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [3320, 160]
+    },
+    {
+      "parameters": {
+        "fromEmail": "marwamaxime@gmail.com",
+        "toEmail": "={{ $json.to }}",
+        "subject": "={{ $json.subject }}",
+        "emailType": "html",
+        "html": "={{ $json.body }}",
+        "options": {}
+      },
+      "id": "node-016",
+      "name": "Email - Prospect HOT",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [3540, 160],
+      "credentials": {
+        "smtp": { "id": "bT7nwgzIjr4ZHPFb", "name": "Gmail SMTP" }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": false, "typeValidation": "strict" },
+          "conditions": [{ "id": "warm", "leftValue": "={{ $('Parser BANT').item.json.total_score }}", "rightValue": 40, "operator": { "type": "number", "operation": "gte" } }],
+          "combinator": "and"
+        }
+      },
+      "id": "node-017",
+      "name": "Score WARM ?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [3100, 520]
+    },
+    {
+      "parameters": {
+        "jsCode": "const b = $('Parser BANT').item.json;\nconst prenom = (b.name || '').split(' ')[0] || 'Bonjour';\nconst subject = prenom + ', comment ' + (b.company || 'votre entreprise') + ' peut multiplier par 3 ses deals qualifies';\nconst body = `<html><body style=\"font-family:Arial,sans-serif;max-width:600px;margin:0 auto;padding:20px;color:#333\">\n<h2 style=\"color:#2980b9\">Bonjour ${prenom},</h2>\n<p>Merci pour votre message. Votre profil correspond aux entreprises que nous accompagnons avec succes.</p>\n<div style=\"background:#eaf4fb;border-left:4px solid #2980b9;padding:15px;margin:20px 0;border-radius:4px\">\n  <strong>Cas client similaire a ${b.company || 'votre situation'} :</strong><br><br>\n  Une agence de 35 personnes traitait 250 leads/mois manuellement (4h/jour de triage).<br>\n  Apres mise en place de notre solution : <strong>0h de triage, taux de close 8% => 31%</strong>.<br>\n  ROI positif des la semaine 3.\n</div>\n<p>Nos tarifs demarrent a <strong>299 euros/mois</strong> avec essai gratuit 14 jours, sans carte bancaire.</p>\n<p>Repondez a cet email pour recevoir notre guide <em>\"Qualifier 10x plus vite avec l'IA\"</em> et discuter de votre situation.</p>\n<div style=\"margin:25px 0;padding:15px;background:#f8f9fa;border-radius:4px\">\n  <strong>Votre score BANT :</strong><br>\n  Budget : ${b.scores.budget}/25 | Autorite : ${b.scores.authority}/25 | Besoin : ${b.scores.need}/25 | Timeline : ${b.scores.timeline}/25\n</div>\n<p style=\"margin-top:30px\">Cordialement,<br><strong>L'equipe commerciale</strong></p>\n</body></html>`;\nreturn { json: { to: b.email, subject, body } };"
+      },
+      "id": "node-018a",
+      "name": "Prépare Email WARM",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [3320, 460]
+    },
+    {
+      "parameters": {
+        "fromEmail": "marwamaxime@gmail.com",
+        "toEmail": "={{ $json.to }}",
+        "subject": "={{ $json.subject }}",
+        "emailType": "html",
+        "html": "={{ $json.body }}",
+        "options": {}
+      },
+      "id": "node-018",
+      "name": "Email - Prospect WARM",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [3540, 460],
+      "credentials": {
+        "smtp": { "id": "bT7nwgzIjr4ZHPFb", "name": "Gmail SMTP" }
+      }
+    }
+  ],
+  "connections": {
+    "Webhook":         { "main": [[{ "node": "Normaliser Lead", "type": "main", "index": 0 }]] },
+    "Normaliser Lead": { "main": [[{ "node": "Embed Message",   "type": "main", "index": 0 }]] },
+    "Embed Message":   { "main": [[{ "node": "RAG ICP",         "type": "main", "index": 0 }]] },
+    "RAG ICP":         { "main": [[{ "node": "RAG Produit",     "type": "main", "index": 0 }]] },
+    "RAG Produit":     { "main": [[{ "node": "Build Prompt",    "type": "main", "index": 0 }]] },
+    "Build Prompt":    { "main": [[{ "node": "Groq BANT",       "type": "main", "index": 0 }]] },
+    "Groq BANT":       { "main": [[{ "node": "Parser BANT",     "type": "main", "index": 0 }]] },
+    "Parser BANT":               { "main": [[{ "node": "HubSpot - Cherche Contact",  "type": "main", "index": 0 }]] },
+    "HubSpot - Cherche Contact": { "main": [[{ "node": "Prépare Données HubSpot", "type": "main", "index": 0 }]] },
+    "Prépare Données HubSpot":   { "main": [[{ "node": "Contact Existe ?",        "type": "main", "index": 0 }]] },
+    "Contact Existe ?":          { "main": [
+      [{ "node": "HubSpot - Met à jour",   "type": "main", "index": 0 }],
+      [{ "node": "HubSpot - Crée Contact", "type": "main", "index": 0 }]
+    ]},
+    "HubSpot - Met à jour":      { "main": [[{ "node": "Score HOT ?", "type": "main", "index": 0 }]] },
+    "HubSpot - Crée Contact":    { "main": [[{ "node": "Score HOT ?", "type": "main", "index": 0 }]] },
+    "Score HOT ?": { "main": [
+      [{ "node": "Slack - Alerte HOT", "type": "main", "index": 0 }],
+      [{ "node": "Score WARM ?",       "type": "main", "index": 0 }]
+    ]},
+    "Slack - Alerte HOT":  { "main": [[{ "node": "Prépare Email HOT",  "type": "main", "index": 0 }]] },
+    "Prépare Email HOT":   { "main": [[{ "node": "Email - Prospect HOT", "type": "main", "index": 0 }]] },
+    "Score WARM ?":        { "main": [
+      [{ "node": "Prépare Email WARM", "type": "main", "index": 0 }],
+      []
+    ]},
+    "Prépare Email WARM":  { "main": [[{ "node": "Email - Prospect WARM", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1", "saveManualExecutions": true }
+}
